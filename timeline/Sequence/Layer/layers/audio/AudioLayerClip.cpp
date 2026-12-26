@@ -10,12 +10,14 @@
 
 #include "JuceHeader.h"
 #include "AudioLayerClip.h"
+#include "Common/VST/VSTChain.h"
 
 AudioLayerClip::AudioLayerClip() :
 	LayerBlock(getTypeString()),
 	Thread("AudioClipReader"),
 	resamplingAudioSource(&channelRemapAudioSource, false),
     channelRemapAudioSource(&transportSource, false),
+	vstChain(std::make_unique<VSTChain>()),
     clipDuration(0),
 	sampleRate(0),
 	clipSamplePos(0),
@@ -23,6 +25,8 @@ AudioLayerClip::AudioLayerClip() :
 	audioClipAsyncNotifier(10)
 {
 	itemDataType = getTypeString();
+	saveAndLoadRecursiveData = true;
+	addChildControllableContainer(vstChain.get());
 
 	filePath = new FileParameter("File Path", "File Path", "");
 	addParameter(filePath);
@@ -164,6 +168,7 @@ void AudioLayerClip::setPlaySpeed(float value)
 void AudioLayerClip::prepareToPlay(int blockSize, int _sampleRate)
 {
 	resamplingAudioSource.prepareToPlay(blockSize, _sampleRate);
+	vstChain->prepareToPlay(_sampleRate, blockSize);
 }
 
 void AudioLayerClip::run()

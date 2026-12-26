@@ -14,6 +14,7 @@
 #include <vector>
 
 class AudioLayerProcessor;
+class VSTChain;
 
 class AudioLayer :
 	public SequenceLayer,
@@ -28,6 +29,7 @@ public:
 	~AudioLayer();
 
 	AudioLayerClipManager clipManager;
+	std::unique_ptr<VSTChain> vstChain;
 
 	AudioProcessorGraph* currentGraph;
 

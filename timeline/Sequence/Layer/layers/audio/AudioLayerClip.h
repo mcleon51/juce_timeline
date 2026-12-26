@@ -12,6 +12,8 @@
 
 #include "TimelineAudioTransportSource.h"
 
+class VSTChain;
+
 class AudioLayerClip :
 	public LayerBlock,
 	public Thread //async loading
@@ -26,6 +28,7 @@ public:
 	TimelineAudioTransportSource transportSource;
 	ResamplingAudioSource resamplingAudioSource;
 	ChannelRemappingAudioSource channelRemapAudioSource;
+	std::unique_ptr<VSTChain> vstChain;
 
 	FileParameter * filePath;
 

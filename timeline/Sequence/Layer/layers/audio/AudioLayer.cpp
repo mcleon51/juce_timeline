@@ -9,8 +9,38 @@
 */
 
 #include "JuceHeader.h"
+#include "Common/VST/VSTChain.h"
 
-namespace { constexpr double audioLoopEndTolerance = 0.03; }
+namespace
+{
+constexpr double audioLoopEndTolerance = 0.03;
+
+AudioPlayHead::CurrentPositionInfo getVSTPositionInfo(Sequence* sequence, double sampleRate)
+{
+	AudioPlayHead::CurrentPositionInfo info;
+	const double bpm = sequence->bpmPreview->enabled ? sequence->bpmPreview->doubleValue() : 120.0;
+	const double time = jmax(0.0, sequence->hiResAudioTime);
+	info.bpm = bpm;
+	info.timeSigNumerator = sequence->beatsPerBar->intValue();
+	info.timeSigDenominator = 4;
+	info.timeInSamples = (int64) std::llround(time * jmax(0.0, sampleRate));
+	info.timeInSeconds = time;
+	info.ppqPosition = time * bpm / 60.0;
+	info.ppqPositionOfLastBarStart = std::floor(info.ppqPosition / info.timeSigNumerator) * info.timeSigNumerator;
+	info.isPlaying = sequence->isPlaying->boolValue();
+	info.isLooping = sequence->loopParam->boolValue();
+	info.ppqLoopStart = 0;
+	info.ppqLoopEnd = sequence->totalTime->doubleValue() * bpm / 60.0;
+	switch (sequence->fps->intValue())
+	{
+	case 24: info.frameRate = AudioPlayHead::fps24; break;
+	case 25: info.frameRate = AudioPlayHead::fps25; break;
+	case 60: info.frameRate = AudioPlayHead::fps60; break;
+	default: info.frameRate = AudioPlayHead::fps30; break;
+	}
+	return info;
+}
+}
 
 int AudioLayer::graphIDIncrement = 10;
 
@@ -18,6 +48,7 @@ AudioLayer::AudioLayer(Sequence* _sequence, var params) :
 	SequenceLayer(_sequence, "Audio"),
 	Thread("Volume interpolation"),
 	clipManager(this),
+	vstChain(std::make_unique<VSTChain>()),
 	currentGraph(nullptr),
 	currentProcessor(nullptr),
 	channelsCC("Channels"),
@@ -37,6 +68,8 @@ AudioLayer::AudioLayer(Sequence* _sequence, var params) :
 {
 
 	helpID = "AudioLayer";
+	saveAndLoadRecursiveData = true;
+	addChildControllableContainer(vstChain.get());
 
 	volume = addFloatParameter("Volume", "Volume multiplier for the layer", 1, 0, 10);
 	panning = addFloatParameter("Panning", "Left/Right simple panning", 0, -1, 1);
@@ -434,6 +467,7 @@ void AudioLayer::updatePlayConfigDetails()
 
 	currentProcessor->setPlayConfigDetails(numActiveInputs, numActiveOutputs, currentGraph->getSampleRate(), currentGraph->getBlockSize());
 	currentProcessor->prepareToPlay(currentGraph->getSampleRate(), currentGraph->getBlockSize());
+	vstChain->prepareToPlay(currentGraph->getSampleRate(), currentGraph->getBlockSize());
 }
 
 void AudioLayer::updateClipConfig(AudioLayerClip* clip, bool updateOutputChannelRemapping)
@@ -879,9 +913,14 @@ void AudioLayerProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& m
     if (noProcess)
     {
         currentEnveloppe = 0; rmsCount = 0; tempRMS = 0;
-        if (layer) applyDeclick(buffer);
+        if (layer)
+        {
+            layer->vstChain->updatePosition(getVSTPositionInfo(layer->sequence, getSampleRate()));
+            applyDeclick(buffer);
+        }
         return;
     }
+    const auto vstPosition = getVSTPositionInfo(layer->sequence, getSampleRate());
     AudioSourceChannelInfo bufferToFill(buffer);
     {
         const ScopedLock lock(layer->clipManager.items.getLock());
@@ -953,12 +992,15 @@ void AudioLayerProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& m
             applyClipEdgeFade(clipBuffer, *clip, clipSourcePosition, 0, clipSplitSample);
             if (clipSplitSample < clipInfo.numSamples)
                 applyClipEdgeFade(clipBuffer, *clip, clipSourcePositionAfterWrap, clipSplitSample, clipInfo.numSamples - clipSplitSample);
+            clip->vstChain->processBlock(clipBuffer, midiMessages, &vstPosition);
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
                 buffer.addFrom(channel, 0, clipBuffer,
                     clip->numChannels == 1 && layer->routeMonoToAllChannels->boolValue() ? 0 : channel,
                     0, buffer.getNumSamples());
         }
     }
+
+	layer->vstChain->processBlock(buffer, midiMessages, &vstPosition);
 
 	//METRONOME
 	{
